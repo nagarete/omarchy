@@ -37,11 +37,16 @@ ShellRoot {
   readonly property real progress: fakeProgress + (1 - fakeProgress) * finish
   property real coverOpacity: 1
 
-  // The scale the boot splash's sway gave a monitor. Its config sets none, so
-  // it is sway's default (compute_default_scale, sway/config/output.c): 2 for
-  // a mode at least 1200 px tall at over 192 DPI both ways, else 1. Hyprland
-  // reports the mode and the connector's size in mm that sway went by.
+  // The scale the boot splash used while drawing on a firmware framebuffer
+  // (default/splash/session), or 0 when it drew on native KMS with EDID.
+  readonly property int firmwareSplashScale: Number(String(splashScaleFile.text() || "").trim()) || 0
+
+  // The scale the boot splash's sway gave a monitor. On firmware (simpledrm),
+  // use the scale session wrote so both match; on native KMS, mirror sway's
+  // default (compute_default_scale, sway/config/output.c): 2 for a mode at
+  // least 1200 px tall at over 192 DPI both ways, else 1.
   function splashScale(monitor) {
+    if (firmwareSplashScale === 1 || firmwareSplashScale === 2) return firmwareSplashScale
     const info = monitor.lastIpcObject
     const mmWidth = info.physicalWidth
     const mmHeight = info.physicalHeight
@@ -62,6 +67,14 @@ ShellRoot {
   FileView {
     id: splashProgress
     path: "/run/omarchy-splash-progress"
+    blockLoading: true
+    watchChanges: false
+    printErrors: false
+  }
+
+  FileView {
+    id: splashScaleFile
+    path: "/run/omarchy-splash-scale"
     blockLoading: true
     watchChanges: false
     printErrors: false

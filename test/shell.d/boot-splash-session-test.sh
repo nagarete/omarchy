@@ -164,3 +164,51 @@ picked=$(sh -c '
 ' sh "$test_tmp" "$test_tmp/wait-nokms.sh")
 [[ $picked == "$dri/card0|0" ]] || fail "no-kms marker selects simpledrm without sleeping" "got: $picked"
 pass "no-kms marker draws on the firmware framebuffer immediately without sleeping"
+
+# simpledrm has no EDID, so write_output_conf picks scale 2 for HiDPI laptop
+# panels (>1440 px tall) and 5K/6K desktops (>=2560 px tall) on firmware, and
+# leaves output.conf empty on native KMS.
+scale_root=$test_tmp/scale
+mkdir -p "$scale_root/sys/class/drm/card0-Unknown-1" "$scale_root/sys/class/graphics/fb0" \
+         "$scale_root/sys/class/dmi/id" "$scale_root/run"
+sed -n '/^write_output_conf() {/,/^}/p' "$ROOT/default/splash/session" |
+  sed -e "s|/sys/class/drm|$scale_root/sys/class/drm|g" \
+      -e "s|/sys/class/graphics/fb0/virtual_size|$scale_root/sys/class/graphics/fb0/virtual_size|g" \
+      -e "s|/sys/class/dmi/id/chassis_type|$scale_root/sys/class/dmi/id/chassis_type|g" \
+      -e "s|/run/omarchy-splash-scale|$scale_root/omarchy-splash-scale|g" >"$test_tmp/output-conf.sh"
+grep -qF "$scale_root/sys/class/drm" "$test_tmp/output-conf.sh" ||
+  fail "write_output_conf reads sysfs from the fixture"
+
+run_output_conf() {
+  local dev=$1 mode=$2 chassis=$3
+  printf '%s\n' "$mode" >"$scale_root/sys/class/drm/card0-Unknown-1/modes"
+  printf '%s\n' "$chassis" >"$scale_root/sys/class/dmi/id/chassis_type"
+  sh -c 'run="$1"; devices="$2"; firmware=/dev/dri/card0; . "$3"; write_output_conf' \
+    sh "$scale_root/run" "$dev" "$test_tmp/output-conf.sh"
+  printf '%s|%s\n' "$(cat "$scale_root/run/output.conf")" "$(cat "$scale_root/omarchy-splash-scale" 2>/dev/null || true)"
+}
+
+for m in 2880x1920 2880x1800 2256x1504 2560x1600; do
+  [[ $(run_output_conf /dev/dri/card0 "$m" 10) == "output * scale 2|2" ]] ||
+    fail "laptop HiDPI mode $m scales to 2 and records scale 2"
+done
+for m in 1920x1080 1920x1200 2560x1440; do
+  [[ $(run_output_conf /dev/dri/card0 "$m" 10) == "|1" ]] ||
+    fail "laptop mode $m stays at scale 1 and records scale 1"
+done
+for m in 2560x1440 3840x2160 5120x1440 5120x2160; do
+  [[ $(run_output_conf /dev/dri/card0 "$m" 3) == "|1" ]] ||
+    fail "desktop mode $m stays at scale 1 and records scale 1"
+done
+for m in 5120x2880 6016x3384; do
+  [[ $(run_output_conf /dev/dri/card0 "$m" 3) == "output * scale 2|2" ]] ||
+    fail "desktop 5K/6K mode $m scales to 2 and records scale 2"
+done
+# Falls back to fb0/virtual_size when DRM connector modes is empty.
+printf '2880,1920\n' >"$scale_root/sys/class/graphics/fb0/virtual_size"
+[[ $(run_output_conf /dev/dri/card0 "" 10) == "output * scale 2|2" ]] ||
+  fail "write_output_conf falls back to fb0 virtual_size"
+# Clears output.conf and removes omarchy-splash-scale on native KMS.
+[[ $(run_output_conf /dev/dri/card1 2880x1920 10) == "|" && ! -e "$scale_root/omarchy-splash-scale" ]] ||
+  fail "write_output_conf clears output.conf and scale file on native KMS"
+pass "write_output_conf scales HiDPI displays on simpledrm, records scale, and clears on native KMS"

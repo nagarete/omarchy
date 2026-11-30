@@ -165,6 +165,42 @@ case " $(cat /proc/cmdline) " in
   *" omarchy.splash.debug "*) debug=--debug ;;
 esac
 
+# simpledrm reports no EDID, so sway defaults to scale 1 even on HiDPI panels.
+# Pick scale 2 from framebuffer height and chassis type while on firmware and
+# record the chosen scale for shell/startup-cover.qml so the handoff matches.
+# Clear both when drawing on (or restarting onto) a native KMS driver.
+write_output_conf() {
+  local card=${devices%%:*} modes mode="" h="" chassis="" scale=1
+  >"$run/output.conf"
+  rm -f /run/omarchy-splash-scale
+  [ "$devices" = "$firmware" ] || return 0
+  for modes in /sys/class/drm/"${card##*/}"-*/modes; do
+    read -r mode <"$modes" 2>/dev/null && [ -n "$mode" ] && break
+  done
+  case $mode in
+    *x*) h=${mode#*x} ;;
+    *)
+      if read -r mode </sys/class/graphics/fb0/virtual_size 2>/dev/null; then
+        case $mode in *,*) h=${mode#*,} ;; esac
+      fi
+      ;;
+  esac
+  case $h in
+    *[!0-9]* | "") ;;
+    *)
+      read -r chassis </sys/class/dmi/id/chassis_type 2>/dev/null || true
+      if [ "$h" -ge 2560 ]; then
+        scale=2
+      elif [ "$h" -gt 1440 ]; then
+        case $chassis in 8 | 9 | 10 | 11 | 14 | 30 | 31 | 32) scale=2 ;; esac
+      fi
+      ;;
+  esac
+  [ "$scale" = 2 ] && echo "output * scale 2" >"$run/output.conf"
+  echo "$scale" >/run/omarchy-splash-scale
+  chmod 0644 /run/omarchy-splash-scale
+}
+
 # seatd puts the console into graphics mode and turns its keyboard off, so
 # keys typed into the prompt never reach the tty behind it.
 #
@@ -175,6 +211,7 @@ esac
 # Quickshell picks up the pending request. Escape ($run/dismissed) and stop
 # ($run/stopping) end it for good.
 while :; do
+  write_output_conf
   seatd-launch -- sway $debug --config /usr/lib/omarchy-splash/sway.conf
   status=$?
   rm -f "$run/ready"
